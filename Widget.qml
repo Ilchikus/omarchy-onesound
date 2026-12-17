@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell.Services.Pipewire
 import qs.Commons as Commons
 import qs.Commons
 import qs.Ui
@@ -12,11 +13,33 @@ BarWidget {
   implicitHeight: button.implicitHeight
   function close() { popupOpen = false }
   Commons.Translations { id: tr; directory: Qt.resolvedUrl("i18n") }
+  // Sample the input to the smart filter only while the controls are open.
+  // The panel applies its wet gain to this short history, never to the slider.
+  readonly property bool metering: popupOpen && !Style.reduceMotion && !!engine?.info?.mixer
+                                  && engine.info.volume > 0 && !engine.info.muted
+  readonly property var playbackNode: metering
+    ? (Pipewire.nodes?.values.find(n => n?.isSink && n.name === "onesound_filter") ?? Pipewire.defaultAudioSink) : null
+  property var peaks: []
+  onPlaybackNodeChanged: peaks = []
+  PwObjectTracker { objects: root.playbackNode ? [root.playbackNode] : [] }
+  PwNodePeakMonitor {
+    id: peak
+    node: root.playbackNode
+    enabled: !!root.playbackNode
+  }
+  Timer {
+    interval: 80
+    repeat: true
+    running: !!root.playbackNode && (peak.peak > 0 || root.peaks.some(v => v > 0))
+    onTriggered: root.peaks = root.peaks.slice(-9).concat([Math.min(1, peak.peak)])
+  }
+
   WidgetButton {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: root.engine?.info?.muted ? "󰖁" : "󰓃"
+    text: root.engine?.info?.muted ? "󰖁" : root.engine?.info?.talking ? "󰍬"
+          : root.engine?.info?.wet ? "󰕿" : "󰓃"
     tooltipText: tr.t("tooltip")
     active: root.engine?.info?.talking ?? false
     onPressed: function(mouseButton) {
@@ -48,6 +71,7 @@ BarWidget {
         id: panel
         width: scroller.width
         engine: root.engine
+        playback: root.peaks
         onDismiss: root.close()
       }
     }

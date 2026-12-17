@@ -1,10 +1,26 @@
 # OneSound — Audio Sync
 
-One volume control for all the computers at your desk. Turn down a Linux laptop and your other computers follow. Mute from a Mac and the whole group goes quiet. Start dictating on any member and playback softens until everyone is done.
+OneSound brings **[OpenWhispr](https://github.com/OpenWhispr/openwhispr) dictation effects to Omarchy** and gives you one volume control for all the computers at your desk.
 
-![OneSound showing the active window glow, sound controls and a three-computer group](preview.gif)
+Start dictating and the focused window glows with your voice. Music softens on every paired computer. When you finish, the music comes back and your master volume stays where you left it.
 
-OneSound works on a single Omarchy computer out of the box. **Networking is off until you create or join a group.** Pair any mix of Linux computers and Macs, with no fixed device limit. Each member talks directly to the others. There is no server, account or audio streaming.
+![A music meter drops as the focused window glows during OpenWhispr dictation. Playback returns when dictation ends, then the Devices tab shows three computers online.](preview.gif)
+
+*The large music meter and “Yapping started” caption illustrate the demo. The panel on the right shows the actual controls.*
+
+## Why OpenWhispr?
+
+We chose OpenWhispr because it’s open source and lets us run **one speech recognition model for the whole network**. For example, a desktop with a GPU can run the model while a laptop and a Mac both use it. Point each OpenWhispr client at the same [self-hosted transcription server](https://github.com/OpenWhispr/openwhispr/blob/main/examples/custom-asr-shim/README.md) under **Settings → Speech to Text → Self-Hosted**.
+
+The muffling effect comes from [Superwhisper’s Muffle option](https://superwhisper.com/changelog). We liked how it kept music playing quietly while we talked, so we recreated it for OpenWhispr with a low-pass filter and a volume fade on Linux. The Mac companion fades the volume.
+
+OpenWhispr handles transcription and sends recordings to the server you choose in self-hosted mode. OneSound only shares audio controls and dictation status. It works with on-device transcription too.
+
+## One desk, one volume
+
+Mute your Mac and the whole group goes quiet. Turn down a Linux laptop and your other computers follow. Pair any mix of Linux computers and Macs, with no fixed device limit. Volume sync also works without OpenWhispr.
+
+**Networking is off until you create or join a group.** OneSound works on a single Omarchy computer out of the box. Paired computers communicate directly, with no sync server or account.
 
 | Feature | Omarchy | Other Linux | macOS |
 | --- | --- | --- | --- |
@@ -23,7 +39,11 @@ Review the repository before installing. Omarchy plugins run with your user's pe
 omarchy plugin add https://github.com/Ilchikus/omarchy-onesound --enable
 ```
 
-Click the speaker icon for controls, scroll to change volume, or right-click to mute. **Effects → Preview effects** briefly demonstrates your settings locally. Adjust the glow, microphone sensitivity, playback level, low-pass cutoff and fade independently. Lower cutoff values make playback sound more distant. The glow uses your active border color or a preset, and respects reduced motion.
+Click the OneSound speaker icon for controls, scroll to change volume, or right-click to mute. Enabled switches use the theme accent. Disabled switches have an outlined track with the knob at the opposite end.
+
+While the popup is open, a small music meter shows recent PipeWire playback peaks scaled by the muffling gain. It illustrates the change in playback and does not measure loudness in decibels. The meter disconnects when the popup closes. The bar icon changes to a microphone for local dictation and a quiet speaker for remote muffling.
+
+**Effects → Preview effects** briefly demonstrates your settings locally. Adjust the glow, microphone sensitivity, playback level, low-pass cutoff and fade independently. Lower cutoff values make playback sound more distant. The glow uses your active border color or a preset, and respects reduced motion.
 
 Local dictation lights the focused window. Dictation on another computer only affects playback. OneSound watches OpenWhispr's recording state, so opening a microphone in an unrelated call does not trigger it. The preview uses a simulated voice level.
 
@@ -130,6 +150,8 @@ Remove `~/.config/onesound/mac.env` to forget the Mac's key and settings. The lo
 python3 -B -m unittest discover -s tests -v
 omarchy plugin validate .
 ```
+
+To rebuild the animated preview on Omarchy, run `bash tools/render-preview.sh` with FFmpeg installed. It renders the plugin’s panel and window glow offscreen with simulated playback, speech and device data.
 
 The tests use loopback sockets and simulated mixer events. They do not change desktop audio. On macOS, `bash macos/install.sh --build-only "$(mktemp -d)"` builds and verifies the app without starting it.
 

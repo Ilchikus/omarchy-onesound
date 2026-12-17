@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "id": "io.github.ilchikus.onesound",
   "name": "OneSound — Audio Sync",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Ilchikus",
-  "description": "Control volume and mute across Linux and Mac computers. Muffle playback during OpenWhispr dictation and see your voice light up the focused window.",
+  "description": "Muffle music and light up the focused window while dictating with OpenWhispr. Sync volume and mute across Linux and macOS.",
   "kinds": ["service", "bar-widget"],
   "entryPoints": { "service": "Service.qml", "barWidget": "Widget.qml" },
   "barWidget": {

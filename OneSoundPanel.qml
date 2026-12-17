@@ -6,6 +6,9 @@ import qs.Ui
 Column {
   id: panel
   required property var engine
+  property var playback: []
+  readonly property real playbackGain: info.muted ? 0
+    : info.wet ? Math.pow((prefs.level ?? 60) / 100, 3) : 1
   property bool devicesTab: false
   property bool confirming: false
   signal dismiss()
@@ -51,20 +54,63 @@ Column {
   component Option: Item {
     id: opt
     required property string field
+    readonly property bool checked: !!panel.prefs[field]
+    readonly property bool mirrored: LayoutMirroring.enabled
+    function flip() { if (enabled) panel.change(field, !checked) }
     width: parent.width
-    height: Style.space(30)
+    height: Style.space(32)
+    enabled: typeof panel.prefs[field] === "boolean"
+    activeFocusOnTab: true
+    Accessible.role: Accessible.CheckBox
+    Accessible.name: caption.text
+    Accessible.checkable: true
+    Accessible.checked: checked
+    Accessible.onPressAction: flip()
+    Keys.onSpacePressed: event => { if (!event.isAutoRepeat) flip() }
+    Keys.onReturnPressed: event => { if (!event.isAutoRepeat) flip() }
     Label {
-      anchors.left: parent.left; anchors.right: toggle.left
+      id: caption
+      anchors.left: parent.left; anchors.right: track.left
+      anchors.rightMargin: Style.space(10)
       anchors.verticalCenter: parent.verticalCenter
       font.bold: true
       text: tr.t(opt.field)
     }
-    ToggleSwitch {
-      id: toggle
-      anchors.right: parent.right; anchors.rightMargin: -cursorPad
+    Rectangle {
+      id: track
+      anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter
-      checked: !!panel.prefs[opt.field]
-      onToggled: panel.change(opt.field, !checked)
+      height: Style.space(22)
+      width: height * 2
+      radius: Style.cornerRadius > 0 ? height / 2 : 0
+      color: opt.checked ? panel.accent : Commons.Color.popups.background
+      border.width: opt.checked ? 0 : 1
+      border.color: Qt.alpha(panel.ink, hit.containsMouse ? .85 : .44)
+      Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+      Rectangle {
+        anchors.fill: parent; anchors.margins: -Style.space(3)
+        visible: opt.activeFocus || hit.containsMouse
+        radius: track.radius > 0 ? height / 2 : 0
+        color: "transparent"; border.width: 1
+        border.color: Qt.alpha(panel.accent, opt.activeFocus ? 1 : .55)
+      }
+      Rectangle {
+        readonly property int inset: Style.space(3)
+        width: track.height - 2 * inset; height: width
+        y: inset; x: opt.checked !== opt.mirrored ? track.width - width - inset : inset
+        radius: track.radius > 0 ? height / 2 : 0
+        color: opt.checked ? (panel.accent.r * .299 + panel.accent.g * .587 + panel.accent.b * .114 > .54
+                              ? "#11161c" : "#ffffff") : panel.faint
+        Behavior on x { NumberAnimation { duration: Style.duration(130); easing.type: Easing.OutCubic } }
+        Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+      }
+    }
+    MouseArea {
+      id: hit
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: opt.flip()
     }
   }
   component Setting: Row {
@@ -95,14 +141,44 @@ Column {
   Item {
     width: parent.width; height: Style.space(32)
     Label {
+      id: title
       anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
       text: "OneSound"; font.bold: true; font.pixelSize: Style.font.subtitle
     }
+    Row {
+      id: meter
+      anchors.left: title.right; anchors.leftMargin: Style.space(14)
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.space(2)
+      height: Style.space(22)
+      visible: !Style.reduceMotion && width + title.width + status.implicitWidth + Style.space(30) < parent.width
+      Label {
+        height: parent.height; width: Style.space(21)
+        font.pixelSize: Style.space(17)
+        text: "󰝚"; color: panel.info.wet ? panel.faint : panel.accent
+      }
+      Repeater {
+        model: 10
+        Rectangle {
+          required property int index
+          width: Style.space(3)
+          anchors.verticalCenter: parent.verticalCenter
+          height: Math.max(Style.space(2), Math.round(meter.height * panel.playbackGain * (panel.playback[index] || 0)))
+          radius: width / 2
+          color: panel.info.wet ? panel.faint : panel.accent
+          Behavior on height { NumberAnimation { duration: Style.duration(75); easing.type: Easing.OutCubic } }
+        }
+      }
+    }
     Label {
+      id: status
       anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-      text: panel.info.talking ? tr.t("recording") : panel.info.online
+      width: Math.min(implicitWidth, parent.width - title.width - Style.space(12))
+      text: panel.info.talking ? tr.t(panel.info.wet ? "dictatingMuffled" : "recording")
+            : panel.info.wet ? tr.t("muffled") : panel.info.online
             ? tr.t("online").arg(Commons.I18n.formatNumber(panel.count + 1)) : tr.t("local")
-      color: panel.info.online || panel.info.talking ? panel.accent : panel.faint
+      color: panel.info.online || panel.info.talking || panel.info.wet ? panel.accent : panel.faint
+      font.bold: !!panel.info.talking || !!panel.info.wet
     }
   }
   Row {

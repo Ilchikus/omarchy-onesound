@@ -15,7 +15,7 @@ OneSound works on a single Omarchy computer out of the box. **Networking is off 
 
 ## Install on Omarchy
 
-Use a current Omarchy release with the Quickshell plugin system, Hyprland, Python 3.9+, PipeWire, WirePlumber with smart filter support, PipeWire-Pulse, `pactl`, `pw-dump`, `pw-cli`, `setpriv` and `busctl`. Clipboard pairing uses `wl-copy` and `wl-paste` from a version of wl-clipboard supporting the `--sensitive` flag. The Python helper uses only the standard library. OpenWhispr is optional for volume sync. Its recording signal drives the dictation effects.
+Use a current Omarchy release with the Quickshell plugin system, Hyprland, Python 3.9+, PipeWire, WirePlumber with smart filter support, PipeWire-Pulse, `pactl`, `pw-dump`, `pw-cli`, `setpriv` and `busctl`. Clipboard pairing uses `wl-copy` and `wl-paste` from a version of wl-clipboard supporting the `--sensitive` flag. For DNS-SD discovery on Linux, use Avahi with the avahi-daemon service, `avahi-browse` and `avahi-publish-service`. Without it, broadcast and manual addresses still work. The Python helper uses only the standard library. OpenWhispr is optional for volume sync. Its recording signal drives the dictation effects.
 
 Review the repository before installing. Omarchy plugins run with your user's permissions.
 
@@ -91,14 +91,14 @@ tail -n 10 ~/Library/Logs/OneSound.log
 
 ## Network and privacy
 
-- The default is IPv4 UDP port 47812. Discovery sends a signed broadcast about every four seconds. Peers learn reply addresses and exchange direct messages. Larger groups generate more traffic. All members need direct connectivity.
+- The default is IPv4 UDP port 47812. Discovery sends a signed broadcast about every four seconds. It also advertises `_onesound._udp` via Bonjour on macOS and Avahi where available on Linux. Linux uses group-specific service names to send a direct hello even when a firewall blocks replies to broadcasts. A device appears only after an authenticated response. Peers learn reply addresses and exchange direct messages. Larger groups generate more traffic. All members need direct connectivity.
 - When broadcast is unavailable, disable discovery and list the other reachable addresses on each member. For example, use `"discover": false, "peers": ["192.0.2.10", "192.0.2.11:47812"]` on Linux or `DISCOVER=0` and `PEERS=192.0.2.10,192.0.2.11:47812` on macOS. Substitute your own IPv4 addresses. Explicit addresses work across a private VPN. The broadcast destination always uses port 47812.
-- Packets carry a random device ID, timestamps, discovery and test messages, and enabled control values. Dictation sends an on/off signal with a heartbeat. Voice audio, transcripts, hostnames and window titles stay off the network. The group key authenticates packets with HMAC-SHA256. **Traffic is visible to network observers.** Use a trusted network. Anyone with the key can control the group.
+- Packets carry a random device ID, timestamps, discovery and test messages, and enabled control values. Dictation sends an on/off signal with a heartbeat. OneSound never sends voice audio, transcripts or window titles. DNS-SD may expose your system’s local hostname and address on the LAN. Switch off discovery and set manual peers to avoid service announcements and broadcasts. The group key authenticates packets with HMAC-SHA256. **Traffic is visible to network observers.** Use a trusted network. Anyone with the key can control the group.
 - Allow incoming UDP 47812 only from trusted peers or your private subnet if needed. Avoid internet port forwarding. OneSound makes no firewall changes. Keep clocks synchronized, especially for the three-second recording timeout.
 
 ## Troubleshooting
 
-- **No peers** — Check the key, independent device IDs, enabled switches, clock settings, firewall, wireless client isolation and Mac Local Network permission. Try manual addresses, then test again. Offline devices leave the list after about 13 seconds.
+- **No peers** — Check the key, independent device IDs, enabled switches, clock settings, firewall, wireless client isolation and Mac Local Network permission. On Omarchy with UFW, check that `systemctl is-active avahi-daemon` reports `active`. Otherwise try manual addresses, then test again. Offline devices leave the list after about 13 seconds.
 - **No muffling** — Try the local preview. Check for `onesound_filter` in `pactl list short sinks`. Keep the physical speakers or headphones as the default output. A previous `ow_muffle` filter causes OneSound to skip its own filter. Disable an older sync service before pairing OneSound on the same machines.
 - **No glow** — Check that OpenWhispr exposes its recording state over the session bus and uses a PipeWire capture stream. Only the Omarchy plugin draws the overlay. For active recording, `busctl --user call com.openwhispr.App /com/openwhispr/App com.openwhispr.App GetStatus` should report `recording`.
 - **Offline helper** — Check that the Linux dependencies are installed and that another instance is not holding the settings lock. Disable and re-enable the plugin after correcting the problem.

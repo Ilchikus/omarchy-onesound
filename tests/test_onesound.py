@@ -4,8 +4,9 @@ from pathlib import Path
 import secrets
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import discovery
 import group
 import onesound as app
 
@@ -45,6 +46,51 @@ class TestPackets(unittest.TestCase):
         for target in ["example.org", "127.0.0.1:65536", "0.0.0.0", "224.1.2.3", "a;ls"]:
             with self.assertRaises(ValueError):
                 group.endpoint(target)
+
+
+class TestDiscovery(unittest.TestCase):
+    def setUp(self):
+        self.key = secrets.token_hex(32).encode()
+        self.sender = secrets.token_hex(6)
+        self.own = secrets.token_hex(6)
+        service = discovery.name(self.key, self.sender, 47812)
+        self.record = f"=;eth0;IPv4;{service};_onesound._udp;local;desk.local;192.168.10.2;47812;".encode()
+
+    def test_only_our_group_can_supply_hints(self):
+        self.assertEqual(discovery.resolve(self.key, self.own, self.record),
+                         (self.sender, ("192.168.10.2", 47812)))
+        self.assertIsNone(discovery.resolve(self.key, self.sender, self.record))
+        self.assertIsNone(discovery.resolve(secrets.token_bytes(32), self.own, self.record))
+        for bad in [b"", self.record.replace(b"47812", b"47813"),
+                    self.record.replace(b"192.168.10.2", b"127.0.0.1"),
+                    self.record.replace(b"192.168.10.2", b"8.8.8.8"),
+                    self.record.replace(b"IPv4", b"IPv6"), self.record.replace(b"=", b"-")]:
+            self.assertIsNone(discovery.resolve(self.key, self.own, bad))
+
+    def test_hint_retries_then_expires_without_registering_a_peer(self):
+        net = Mock(peers={})
+        hints = discovery.Discovery(net)
+        address = ("192.168.10.2", 47812)
+        hints.pending.put((self.sender, address))
+        with patch.object(discovery.time, "monotonic", return_value=100) as clock:
+            hints.poll()
+            hints.poll()
+            net.send.assert_called_once_with("hello", to=address)
+            clock.return_value += 4
+            hints.poll()
+            self.assertEqual(net.send.call_count, 2)
+            clock.return_value += 15
+            hints.poll()
+            self.assertFalse(hints.hints)
+            self.assertFalse(net.peers)
+            self.assertEqual(net.send.call_count, 2)
+
+    def test_no_discovery_processes_for_manual_addresses(self):
+        with patch.object(discovery, "subprocess") as processes:
+            n = group.Group(config(), bind="127.0.0.1")
+            n.tick(False)
+            n.close()
+            processes.Popen.assert_not_called()
 
 
 class TestGroup(unittest.TestCase):

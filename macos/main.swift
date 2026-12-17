@@ -367,4 +367,4 @@ let signals = [SIGTERM, SIGINT, SIGHUP].map { sig -> DispatchSourceSignal in
 }
 logLine("OneSound started.")
 timer.resume()
-dispatchMain()
+RunLoop.main.run()

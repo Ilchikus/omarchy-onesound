@@ -37,6 +37,7 @@ enum GroupError: Error { case badAddress, badKey, socketFailure, bindFailure }
 // Keep the packet format and expiry intervals in sync with group.py.
 final class Group {
     private let fd: Int32
+    private var service: NetService?
     private let key: SymmetricKey
     private let id: String
     private let targets: Set<Endpoint>
@@ -72,6 +73,14 @@ final class Group {
         guard rc == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0,
               setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, 4) == 0
         else { throw GroupError.bindFailure }
+        if discover {
+            let body = Data("os1-discovery|\(id)|\(port)".utf8)
+            let tag = HMAC<SHA256>.authenticationCode(for: body, using: key)
+                .prefix(12).map { String(format: "%02x", $0) }.joined()
+            service = NetService(domain: "local.", type: "_onesound._udp.",
+                                 name: "os1-\(id)-\(tag)", port: Int32(port))
+            service?.publish()
+        }
     }
 
     deinit { Darwin.close(fd) }
@@ -169,5 +178,8 @@ final class Group {
         return until.values.contains { $0 > t }
     }
 
-    func stop() { if talking { send("talk", 0) } }
+    func stop() {
+        service?.stop()
+        if talking { send("talk", 0) }
+    }
 }

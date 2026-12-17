@@ -20,6 +20,10 @@
   <string>14.2</string>
   <key>LSUIElement</key>
   <true/>
+  <key>NSBonjourServices</key>
+  <array>
+    <string>_onesound._udp</string>
+  </array>
   <key>NSLocalNetworkUsageDescription</key>
   <string>Sync volume, mute and dictation status with your paired computers. Audio stays on each device.</string>
 </dict>

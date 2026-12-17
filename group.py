@@ -6,6 +6,8 @@ import re
 import socket
 import time
 
+from discovery import Discovery
+
 PORT = 47812
 WINDOW = 30_000_000
 LIMITS = {"hello": 0, "ping": 2**52, "pong": 2**52, "talk": 1, "volume": 10000, "mute": 1}
@@ -78,6 +80,9 @@ class Group:
         self.probe = 0
         self.replies = set()
         self.failed = False
+        self.discovery = Discovery(self)
+        if config["discover"]:
+            self.discovery.start()
 
     def send(self, kind, value=0, rev=None, to=None):
         now = wall()
@@ -106,10 +111,13 @@ class Group:
         self.send(field, value, rev)
 
     def tick(self, talking):
+        self.discovery.poll()
         now = time.monotonic()
-        for other, (_, last) in list(self.peers.items()):
+        for other, (address, last) in list(self.peers.items()):
             if now - last > 13:
                 self.peers.pop(other)
+                if self.config["discover"]:
+                    self.discovery.retry(other, address)
                 self.replies.discard(other)
                 self.until.pop(other, None)
         self.seen = {k: v for k, v in self.seen.items() if v > wall() - WINDOW}
@@ -173,3 +181,4 @@ class Group:
         if self.talking:
             self.send("talk", 0)
         self.sock.close()
+        self.discovery.close()

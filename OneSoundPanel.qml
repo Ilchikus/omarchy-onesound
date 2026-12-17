@@ -266,8 +266,14 @@ Column {
       Choice { width: (parent.width - parent.spacing)*.58; text: tr.t("join"); onClicked: panel.cmd("join") }
     }
     Note { text: tr.t("private"); visible: !panel.info.paired }
+    Choice {
+      width: parent.width; visible: panel.info.issue === "leaveFailed"
+      text: tr.t("retryLeave")
+      onClicked: panel.cmd("leave")
+    }
     Column {
-      width: parent.width; spacing: panel.spacing; visible: !!panel.info.paired
+      width: parent.width; spacing: panel.spacing
+      visible: !!panel.info.paired && panel.info.issue !== "leaveFailed"
       Option { field: "syncVolume" }
       Option { field: "syncTalk" }
       Option { field: "discover" }

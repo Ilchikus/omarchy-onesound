@@ -54,7 +54,7 @@ def decode(key, data, now):
 class Group:
     """One UDP socket per installation. Discover with signed beacons, then use unicast."""
 
-    def __init__(self, config, bind="0.0.0.0"):
+    def __init__(self, config, bind="0.0.0.0", *, latest=None):
         self.id = config["id"]
         self.key = config["key"].encode("ascii")
         if not re.fullmatch(b"[a-f0-9]{64}", self.key):
@@ -74,7 +74,8 @@ class Group:
         self.peers = {}  # installation id -> (address, last seen)
         self.seen = {}
         self.until = {}
-        self.latest = {}
+        # Ordering belongs to the pairing, not the lifetime of this socket.
+        self.latest = latest if latest is not None else {}
         self.talking = False
         self.next_hello = self.next_talk = 0
         self.probe = 0
@@ -127,7 +128,7 @@ class Group:
             self.next_hello = now + 4
             if self.config["syncVolume"]:
                 for field, (rev, author, value) in self.latest.items():
-                    if author == self.id:
+                    if author == self.id and value is not None:
                         self.send(field, value, rev)
         talking = talking and self.config["syncTalk"]
         if talking != self.talking or (talking and now >= self.next_talk):

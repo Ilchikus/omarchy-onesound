@@ -215,7 +215,7 @@ class TestEngine(unittest.TestCase):
         self.addCleanup(engine.close)
         engine.connect()
         def mixer(sink="A", volume=5500):
-            return sink, {"volume": volume, "mute": 0}
+            return sink, {"volume": volume, "mute": 0}, (32000, 64000)
         with patch.object(app, "read_output", side_effect=[
             mixer(), mixer(), mixer(volume=6600), mixer(volume=4700), mixer("B")
         ]), patch.object(app, "write_output", return_value=True) as write:
@@ -226,8 +226,11 @@ class TestEngine(unittest.TestCase):
             engine.observe()
             self.assertEqual(engine.group.latest["volume"][2], 4700)
             engine.observe()
-            self.assertFalse(engine.group.latest)
-            write.assert_called_once_with("A", "volume", 6600)
+            self.assertIsNone(engine.group.latest["volume"][2])
+            with patch.object(engine.group, "send") as send:
+                engine.group.tick(False)
+                send.assert_called_once_with("hello")
+            write.assert_called_once_with("A", "volume", 6600, (32000, 64000))
 
     def test_setting_bounds(self):
         for name, value in [("level", True), ("fade", -1), ("cutoff", 5001),

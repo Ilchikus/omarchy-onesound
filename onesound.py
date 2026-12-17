@@ -68,10 +68,14 @@ def load():
 
 def save(settings):
     CONFIG.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode="w", dir=CONFIG, delete=False) as f:
-        json.dump(settings, f, indent=2)
-        f.write("\n")
-    os.replace(f.name, SETTINGS)
+    f = tempfile.NamedTemporaryFile(mode="w", dir=CONFIG, delete=False)
+    try:
+        with f:
+            json.dump(settings, f, indent=2)
+            f.write("\n")
+        os.replace(f.name, SETTINGS)
+    finally:
+        Path(f.name).unlink(missing_ok=True)
 
 
 def log(*args):
@@ -143,9 +147,37 @@ def find_nodes():
     return found
 
 
+class FilterError(Exception):
+    """The owned filter could not be configured or verified."""
+
+
 def set_params(node_id, params):
     body = " ".join('"%s" %.6f' % kv for kv in params.items())
-    run(["pw-cli", "set-param", str(node_id), "Props", "{ params = [ %s ] }" % body], timeout=2)
+    rc, _ = run(["pw-cli", "set-param", str(node_id), "Props", "{ params = [ %s ] }" % body], timeout=2)
+    if rc:
+        raise FilterError("PipeWire rejected a filter change")
+
+
+def verify_params(node_id, expected):
+    # pw-dump can also return an unrelated object whose serial matches the
+    # requested ID. Confirm both the ID and name before trusting the data.
+    rc, out = run(["pw-dump", str(node_id)], timeout=2)
+    try:
+        for node in ([] if rc else json.loads(out)):
+            if node.get("id") != node_id:
+                continue
+            info = node["info"]
+            if info["props"].get("node.name") != FILTER_SINK:
+                continue
+            params = {}
+            for prop in info["params"]["Props"]:
+                values = prop.get("params", [])
+                params.update(zip(values[::2], values[1::2]))
+            if all(abs(params[k] - v) < 0.00001 for k, v in expected.items()):
+                return
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+        pass
+    raise FilterError("Could not verify PipeWire filter state")
 
 
 class Filter:
@@ -156,34 +188,39 @@ class Filter:
 
     def connect(self):
         nodes = find_nodes()
-        self.sink = nodes.get(FILTER_SINK)
-        if self.sink is None:
+        sink = nodes.get(FILTER_SINK)
+        if sink is None:
+            self.sink = None
             return False
-        # Settings only change while idle (wet path silent), so this is inaudible.
-        set_params(self.sink, {
+        # Editing the cutoff or gain during dictation must not momentarily
+        # reset the crossfade to unfiltered playback.
+        level = self.level if sink == self.sink else 0.0
+        params = {
             "lp1:Freq": self.config["cutoff"], "lp2:Freq": self.config["cutoff"],
             "ls:Gain": 3, "gwet:Mult": (self.config["level"] / 100) ** 3,
-            "level:Offset": 0.0, "level:Ampl": 0.0, "level:Freq": 0.0,
-        })
-        self.level = 0.0
+            "level:Offset": level, "level:Ampl": 0.0, "level:Freq": 0.0,
+        }
+        set_params(sink, params)
+        verify_params(sink, params)
         if FILTER_OUTPUT in nodes:
-            # The filter's own output must always be at unity gain.
-            run(["pw-cli", "set-param", str(nodes[FILTER_OUTPUT]), "Props", "{ volume = 1.0 }"], timeout=2)
+            rc, _ = run(["pw-cli", "set-param", str(nodes[FILTER_OUTPUT]), "Props", "{ volume = 1.0 }"], timeout=2)
+            if rc:
+                raise FilterError("Could not reset filter output gain")
+        self.sink, self.level = sink, level
         return True
 
     def fade_to(self, target):
-        if self.sink is None and not self.connect():
-            log("filter sink 'onesound_filter' not found")
-            return
+        if self.sink is None:
+            raise FilterError("No filter sink")
         start = self.level
         steps = max(1, int(round((self.config["fade"] / 1000) / STEP_S)))
         for i in range(1, steps + 1):
             t = i / steps
-            t = t * t * (3 - 2 * t)  # ease in/out
-            self.level = start + (target - start) * t
-            set_params(self.sink, {"level:Offset": self.level})
+            t = t * t * (3 - 2 * t)
+            set_params(self.sink, {"level:Offset": start + (target - start) * t})
             if i < steps:
                 time.sleep(STEP_S)
+        verify_params(self.sink, {"level:Offset": target})
         self.level = target
 
 
@@ -222,18 +259,29 @@ def read_output():
     try:
         for sink in json.loads(data):
             if sink["name"] == name:
-                raw = max(c["value"] for c in sink["volume"].values())
+                channels = tuple(c["value"] for c in sink["volume"].values())
+                raw = max(channels)
                 level = min(VOLUME_SCALE, round(raw * VOLUME_SCALE / 65536))
-                return name, {"volume": level, "mute": int(sink["mute"])}
+                return name, {"volume": level, "mute": int(sink["mute"])}, channels
     except (ValueError, KeyError, TypeError):
         pass
     return None
 
 
-def write_output(name, field, value):
+def channel_levels(value, balance):
+    # pactl treats a single absolute volume as "make every channel equal".
+    target = round(value * 65536 / VOLUME_SCALE)
+    peak = max(balance, default=0)
+    if not peak:
+        return (target,)
+    return tuple(round(v * target / peak) for v in balance)
+
+
+def write_output(name, field, value, balance):
     if field == "mute":
         return run(["pactl", "set-sink-mute", name, str(value)])[0] == 0
-    return run(["pactl", "set-sink-volume", name, str(round(value * 65536 / VOLUME_SCALE))])[0] == 0
+    levels = channel_levels(value, balance)
+    return run(["pactl", "set-sink-volume", name, *map(str, levels)])[0] == 0
 
 
 class Engine:
@@ -242,6 +290,10 @@ class Engine:
         self.group = self.process = self.sub = self.sink = None
         self.filter = Filter(config)
         self.last = {}
+        self.balance = ()
+        self.latest = {}
+        self.leave_pending = False
+        self.save_error = False
         self.recording = self.wet = self.mic = False
         self.preview = self.next_mic = self.next_filter = self.next_sub = 0
         self.notice = self.previous = self.problem = ""
@@ -249,15 +301,28 @@ class Engine:
         self.events = queue.Queue()
         self.legacy = False
 
+    def retire_output(self):
+        # Keep the revision barrier, but don't announce a previous sink's
+        # levels, or values from before a pause, as the current controls.
+        for field, (rev, author, _) in self.latest.items():
+            if author == self.config["id"]:
+                self.latest[field] = (rev, author, None)
+
     def observe(self):
         result = read_output()
         if not result:
-            self.sink, self.last = None, {}
+            self.sink, self.last, self.balance = None, {}, ()
+            self.retire_output()
             return False
-        name, values = result
-        if self.group and self.sink != name:
-            # Do not keep advertising the previous device's settings.
-            self.group.latest = {k: v for k, v in self.group.latest.items() if v[1] != self.group.id}
+        name, values, channels = result
+        if self.sink != name:
+            self.retire_output()
+            self.balance = ()
+        # Keep the last nonzero channel ratios across a trip through silence.
+        # Avoid accumulating rounding error on repeated programmatic writes.
+        if len(channels) != len(self.balance) or (
+                any(channels) and channels != channel_levels(values["volume"], self.balance)):
+            self.balance = channels
         if self.group and self.sink == name:
             for field, value in values.items():
                 if self.last[field] != value:
@@ -271,43 +336,95 @@ class Engine:
         if change and change <= self.group.latest.get(field, (0, ""))[:2]:
             return False
         if self.last[field] != value:
-            if not write_output(self.sink, field, value):
+            if not write_output(self.sink, field, value, self.balance):
                 return False
             self.last[field] = value
         if change is None and self.group:
             self.group.publish(field, value)
         return True
 
-    def connect(self):
+    def disconnect(self):
         if self.group:
             self.group.close()
             self.group = None
         self.problem = ""
+
+    def connect(self):
+        self.disconnect()
+        if self.leave_pending:
+            return
         if self.config["key"] and (self.config["syncVolume"] or self.config["syncTalk"]):
             try:
-                self.group = Group(self.config)
+                self.group = Group(self.config, latest=self.latest)
             except OSError:
                 self.problem = "portBusy"
 
+    def persist(self, changes):
+        # Save a candidate first. Filter and Group both reference the live
+        # dictionary, so mutating it before a successful replace leaks changes.
+        try:
+            save({**self.config, **changes})
+        except OSError:
+            self.save_error = True
+            return False
+        self.save_error = False
+        self.config.update(changes)
+        return True
+
+    def stop_filter(self):
+        stop(self.process)
+        self.process = self.filter.sink = None
+        self.filter.level = 0.0
+        self.wet = False
+
+    def filter_failed(self, error):
+        # Removing our smart filter returns the graph to normal playback
+        # even if pw-cli is unavailable. Rebuild and reapply on the next retry.
+        log(error)
+        self.stop_filter()
+        self.next_filter = time.monotonic() + 2
+
     def update_filter(self, force=False):
         if not self.config["muffle"]:
-            stop(self.process)
-            self.process = self.filter.sink = None
-            self.wet = False
+            self.stop_filter()
             return
         if self.process is None or self.process.poll() is not None:
-            # Avoid stacking effects if upgrading from an existing setup.
+            self.stop_filter()
             self.legacy = "ow_muffle" in run(["pactl", "list", "short", "sinks"])[1]
             if self.legacy:
                 self.next_filter = time.monotonic() + 8
                 return
             self.process = child("pipewire", "-c", str(ROOT / "filter.conf"))
-            self.filter.sink = None
-            self.wet = False
         if self.filter.sink is None or force:
-            if self.filter.connect():
-                self.wet = False
+            try:
+                if self.filter.connect():
+                    self.wet = bool(self.filter.level)
+            except FilterError as error:
+                self.filter_failed(error)
+                return
         self.next_filter = time.monotonic() + (5 if self.filter.sink else .6)
+
+    def set_wet(self, wanted):
+        if self.filter.sink is not None and wanted != self.wet:
+            try:
+                self.filter.fade_to(float(wanted))
+            except FilterError as error:
+                self.filter_failed(error)
+                return
+            self.wet = wanted
+
+    def issue(self):
+        if self.leave_pending:
+            return "leaveFailed"
+        if self.save_error:
+            return "saveFailed"
+        if self.problem:
+            return self.problem
+        if self.group and self.group.failed:
+            return "sendFailed"
+        if self.config["muffle"] and self.filter.sink is None:
+            return "legacy" if self.legacy else "filterDown"
+        return ""
 
     def state(self):
         net = self.group
@@ -315,9 +432,7 @@ class Engine:
                     paired=bool(self.config["key"]), online=bool(net),
                     devices=sorted(net.peers) if net else [], device=self.config["id"],
                     replies=len(net.replies) if net else 0,
-                    notice=self.notice, issue=self.problem or ("sendFailed" if net and net.failed else
-                    "legacy" if self.legacy and self.config["muffle"] else
-                    "filterDown" if self.config["muffle"] and not self.filter.sink else ""),
+                    notice=self.notice, issue=self.issue(),
                     talking=self.recording, wet=self.wet,
                     volume=self.last.get("volume", 0), muted=bool(self.last.get("mute", 0)),
                     mixer=bool(self.last))
@@ -341,18 +456,25 @@ class Engine:
             self.preview = time.monotonic() + 2.5
         elif action == "set":
             key = req["name"]
-            self.config[key] = validate(key, req["value"])
-            save(self.config)
+            if not self.persist({key: validate(key, req["value"])}):
+                return
+            if key == "syncVolume" and not self.config[key]:
+                self.retire_output()
             if key in ("syncVolume", "syncTalk", "port", "peers", "discover"):
                 self.connect()
             if key in ("muffle", "cutoff", "level"):
                 self.update_filter(force=True)
         elif action in ("create", "join", "leave"):
             if action == "leave":
+                # Fail closed even on a full disk. Keep Leave available to
+                # retry removal of the saved key, and forbid reconnection.
+                self.disconnect()
+                self.leave_pending = True
+                self.latest.clear()
                 key = ""
+            elif self.config["key"]:
+                return
             elif action == "create":
-                if self.config["key"]:
-                    return
                 key = secrets.token_hex(32)
             else:
                 # Clipboard access happens only after a click. Never put keys
@@ -361,12 +483,14 @@ class Engine:
                 if not re.fullmatch("[0-9a-f]{64}", key):
                     self.notice = "invalidKey"
                     return
-            self.config["key"] = key
+            if not self.persist({"key": key}):
+                return
+            self.latest.clear()
+            self.leave_pending = False
             if action == "create":
                 self.notice = "newKey"
-            save(self.config)
             self.connect()
-        elif action == "copy" and self.config["key"]:
+        elif action == "copy" and self.config["key"] and not self.leave_pending:
             p = subprocess.run(["wl-copy", "--sensitive"], input=self.config["key"], text=True,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
             self.notice = "copied" if p.returncode == 0 else "clipboardFailed"
@@ -442,9 +566,7 @@ class Engine:
                 self.group.tick(self.recording)
             wanted = self.config["muffle"] and (self.recording or now < self.preview or
                                                  (self.group is not None and self.group.active()))
-            if self.filter.sink and bool(wanted) != self.wet:
-                self.filter.fade_to(float(wanted))
-                self.wet = bool(wanted)
+            self.set_wet(bool(wanted))
             if interactive:
                 self.emit()
             # Only re-read the mixer on change. Bound network receive latency.
@@ -455,10 +577,9 @@ class Engine:
                 pass
 
     def close(self):
-        if self.group:
-            self.group.close()
+        self.disconnect()
         stop(self.sub)
-        stop(self.process)
+        self.stop_filter()
 
 
 def main():

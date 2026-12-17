@@ -22,7 +22,7 @@ build="$stage/OneSound.app"
 [[ ! -e "$build" ]] || { echo "Target already exists: $build" >&2; exit 1; }
 mkdir -p "$build/Contents/MacOS"
 cp Info.plist "$build/Contents/"
-swiftc -O -module-name OneSound -o "$build/Contents/MacOS/OneSound" main.swift Group.swift
+swiftc -O -module-name OneSound -o "$build/Contents/MacOS/OneSound" main.swift Group.swift Output.swift
 codesign --force --sign "${ONESOUND_SIGN_IDENTITY:--}" "$build"
 codesign --verify --strict "$build"
 cp agent.plist.in "$stage/agent.plist"

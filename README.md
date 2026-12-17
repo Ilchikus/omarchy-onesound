@@ -69,7 +69,11 @@ OneSound never edits Hyprland configuration.
 
 **Sync volume and mute** and **Share dictation status** work independently, in both directions. Turn both off to pause networking. **Leave group** removes the local key. To revoke access for a lost device, create a fresh group on a trusted machine and rejoin the remaining devices.
 
+If OneSound cannot remove the saved key, it stops syncing immediately and shows a warning. Fix the file permissions or free up disk space, then select **Devices → Retry leaving group** before restarting. Otherwise the saved key can reconnect you on the next launch.
+
 The latest change wins separately for volume and mute. Machines announce their own latest changes periodically to recover from dropped packets. Pairing alone does not publish an untouched slider. Temporary dips stay local. Overlapping dictations keep playback lowered until the final recording ends. If a speaking device disconnects, its recording signal expires in about three seconds.
+
+On Linux, changing the shared volume preserves the relative levels of the current output channels. A channel you silenced stays silent, even when you turn the master volume down to zero and back up during the same session.
 
 Volume is a percentage of the default output, capped at 100% for sharing. Matching percentages can sound different on different speakers. A volume of zero and the mute switch are independent. Hardware with fixed output level or no mute control can only follow the controls it exposes.
 
@@ -101,6 +105,8 @@ bash macos/install.sh
 Paste the group key at the hidden prompt. The installer builds a native Swift app in `~/Applications/OneSound.app` and starts a per-user LaunchAgent at login. It signs the bundle locally by default. To use your own signing identity, set `ONESOUND_SIGN_IDENTITY` before installing. Allow **OneSound** under **System Settings → Privacy & Security → Local Network** when prompted. Check permission again after rebuilding, especially with a local ad hoc signature.
 
 The companion reads Core Audio controls and OpenWhispr input activity. It briefly lowers the actual Mac slider, keeping the shared base level separate. A manual adjustment on the Mac overrides the temporary dip. A new level received from another device while ducked becomes the new restoration level.
+
+If you switch outputs during dictation, OneSound restores the previous output and lowers the new one. After a crash or unplug, it restores a device only if its current slider still matches the level OneSound last applied. Older recovery files without that information are ignored.
 
 Edit `~/.config/onesound/mac.env` for `SYNC_VOLUME`, `SYNC_TALK` and `DISCOVER` (1 or 0), `LEVEL` (percent retained, default 40, set 100 to skip local ducking), `FADE_MS` (0–1000), `PEERS` and `PORT`. Keep the existing ID. To rejoin another group, replace only the KEY value. Rerunning the installer preserves this file. Restart after edits while idle.
 
@@ -153,6 +159,13 @@ omarchy plugin validate .
 
 To rebuild the animated preview on Omarchy, run `bash tools/render-preview.sh` with FFmpeg installed. It renders the plugin’s panel and window glow offscreen with simulated playback, speech and device data.
 
-The tests use loopback sockets and simulated mixer events. They do not change desktop audio. On macOS, `bash macos/install.sh --build-only "$(mktemp -d)"` builds and verifies the app without starting it.
+The tests use loopback sockets and simulated mixer events. They do not change desktop audio. On macOS, run the mixer tests and verify the app without installing or starting it.
+
+```sh
+work=$(mktemp -d)
+swiftc -warnings-as-errors macos/Output.swift tests/macos/main.swift -o "$work/output-tests"
+"$work/output-tests"
+bash macos/install.sh --build-only "$work"
+```
 
 [MIT license](LICENSE) © 2026 Ilchikus
